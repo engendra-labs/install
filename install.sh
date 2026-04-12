@@ -19,12 +19,16 @@ BRANCH=""
 COMMIT=""
 PRODUCT="all"
 VERBOSE="${ENGENDRA_VERBOSE:-0}"
+DEFAULT_ENGENDRA_GOLDEN_CDN_URL="${ENGENDRA_INSTALL_GOLDEN_CDN_URL:-https://storage.googleapis.com/engendra-golden-images}"
+DEFAULT_ENGENDRA_ASSET_CDN_URL="${ENGENDRA_INSTALL_ASSET_CDN_URL:-https://storage.googleapis.com/engendra-runtime-assets}"
+DEFAULT_ENGENDRA_COMPANY_REGISTRY_CDN_URL="${ENGENDRA_INSTALL_COMPANY_REGISTRY_CDN_URL:-https://storage.googleapis.com/engendra-company-specializations}"
+DEFAULT_ENGENDRA_COMPANY_REGISTRY_UPLOAD_URL="${ENGENDRA_INSTALL_COMPANY_REGISTRY_UPLOAD_URL:-gs://engendra-company-specializations}"
 
 # ── Product definitions ──────────────────────────────────────────────────────
-# Format: REPO|CLONE_DIR|POST_CLONE_SCRIPT
+# Format: REPO|CLONE_DIR|POST_CLONE_SCRIPT|GOLDEN_CDN_URL|ASSET_CDN_URL|COMPANY_REGISTRY_CDN_URL|COMPANY_REGISTRY_UPLOAD_URL
 declare -A PRODUCTS
-PRODUCTS[engendra]="engendra-labs/engendra|engendra|manager/scripts/wizard.sh"
-PRODUCTS[assistant]="engendra-labs/engendra-assistant|engendra-assistant|scripts/setup.sh"
+PRODUCTS[engendra]="engendra-labs/engendra|engendra|manager/scripts/wizard.sh|${DEFAULT_ENGENDRA_GOLDEN_CDN_URL}|${DEFAULT_ENGENDRA_ASSET_CDN_URL}|${DEFAULT_ENGENDRA_COMPANY_REGISTRY_CDN_URL}|${DEFAULT_ENGENDRA_COMPANY_REGISTRY_UPLOAD_URL}"
+PRODUCTS[assistant]="engendra-labs/engendra-assistant|engendra-assistant|scripts/setup.sh||||"
 
 # Install order when installing all products
 PRODUCT_ORDER=(engendra assistant)
@@ -142,6 +146,57 @@ PY
     ok "CLI installer ready"
 }
 
+seed_engendra_manager_config() {
+    local golden_cdn_url="$1"
+    local asset_cdn_url="$2"
+    local company_registry_cdn_url="$3"
+    local company_registry_upload_url="$4"
+    local resolved_ref="$5"
+    local config_file="${HOME}/.openclaw/manager-config.json"
+
+    if [[ -z "${golden_cdn_url}" || -z "${asset_cdn_url}" || -z "${company_registry_cdn_url}" || -z "${company_registry_upload_url}" || -z "${resolved_ref}" ]]; then
+        echo "Engendra installer defaults are incomplete; cannot seed manager-config.json." >&2
+        exit 1
+    fi
+
+    step "Seeding manager runtime distribution config..."
+    mkdir -p "$(dirname "${config_file}")"
+    python3 - "${config_file}" "${golden_cdn_url}" "${asset_cdn_url}" "${company_registry_cdn_url}" "${company_registry_upload_url}" "${resolved_ref}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+config_path = Path(sys.argv[1]).expanduser()
+golden_cdn_url = sys.argv[2].rstrip("/")
+asset_cdn_url = sys.argv[3].rstrip("/")
+company_registry_cdn_url = sys.argv[4].rstrip("/")
+company_registry_upload_url = sys.argv[5].rstrip("/")
+asset_version = sys.argv[6].strip()
+
+current = {}
+if config_path.is_file():
+    try:
+        raw = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raw = {}
+    if isinstance(raw, dict):
+        current = raw
+
+current.update(
+    {
+        "golden_cdn_url": golden_cdn_url,
+        "asset_cdn_url": asset_cdn_url,
+        "company_registry_cdn_url": company_registry_cdn_url,
+        "company_registry_upload_url": company_registry_upload_url,
+        "asset_version": asset_version,
+        "asset_version_pin_mode": "auto",
+    }
+)
+config_path.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY
+    ok "Pinned runtime assets to ${resolved_ref}"
+}
+
 # ── Argument parsing ───────────────────────────────────────────────────────────
 usage() {
     cat <<EOF
@@ -163,6 +218,14 @@ Products:
 
 Credentials can be set via environment variables:
   GITHUB_TOKEN            GitHub Personal Access Token (read access to engendra-labs repos)
+  ENGENDRA_INSTALL_GOLDEN_CDN_URL
+                          Override the default golden-image CDN for Engendra installs
+  ENGENDRA_INSTALL_ASSET_CDN_URL
+                          Override the default runtime-assets CDN for Engendra installs
+  ENGENDRA_INSTALL_COMPANY_REGISTRY_CDN_URL
+                          Override the default company-registry read CDN for Engendra installs
+  ENGENDRA_INSTALL_COMPANY_REGISTRY_UPLOAD_URL
+                          Override the default company-registry upload root for Engendra installs
   ENGENDRA_VERBOSE=1      Same as --verbose
 
 All other credentials (API keys) are entered during the setup wizard.
@@ -236,9 +299,13 @@ install_product() {
     local repo=""
     local clone_dir=""
     local post_script=""
+    local golden_cdn_url=""
+    local asset_cdn_url=""
+    local company_registry_cdn_url=""
+    local company_registry_upload_url=""
     local setup_args=()
 
-    read -r repo clone_dir post_script <<< "${PRODUCTS[$name]}"
+    read -r repo clone_dir post_script golden_cdn_url asset_cdn_url company_registry_cdn_url company_registry_upload_url <<< "${PRODUCTS[$name]}"
     local full_clone_dir="${HOME}/${clone_dir}"
 
     echo ""
@@ -266,7 +333,16 @@ install_product() {
         git -C "${full_clone_dir}" checkout "${COMMIT}"
     fi
 
+    local resolved_ref
+    resolved_ref="$(git -C "${full_clone_dir}" rev-parse HEAD)"
+
     if [[ "${name}" == "engendra" ]]; then
+        seed_engendra_manager_config \
+            "${golden_cdn_url}" \
+            "${asset_cdn_url}" \
+            "${company_registry_cdn_url}" \
+            "${company_registry_upload_url}" \
+            "${resolved_ref}"
         prepare_engendra_cli_install_helper "${full_clone_dir}"
         if verbose_enabled; then
             setup_args+=(--verbose)
