@@ -21,13 +21,13 @@ PRODUCT="all"
 VERBOSE="${ENGENDRA_VERBOSE:-0}"
 DEFAULT_ENGENDRA_GOLDEN_CDN_URL="${ENGENDRA_INSTALL_GOLDEN_CDN_URL:-https://storage.googleapis.com/engendra-golden-images}"
 DEFAULT_ENGENDRA_ASSET_CDN_URL="${ENGENDRA_INSTALL_ASSET_CDN_URL:-https://storage.googleapis.com/engendra-runtime-assets}"
-DEFAULT_ENGENDRA_COMPANY_REGISTRY_CDN_URL="${ENGENDRA_INSTALL_COMPANY_REGISTRY_CDN_URL:-https://storage.googleapis.com/engendra-company-specializations}"
-DEFAULT_ENGENDRA_COMPANY_REGISTRY_UPLOAD_URL="${ENGENDRA_INSTALL_COMPANY_REGISTRY_UPLOAD_URL:-gs://engendra-company-specializations}"
+DEFAULT_ENGENDRA_COMPANY_REGISTRY_API_BASE="${ENGENDRA_INSTALL_COMPANY_REGISTRY_API_BASE:-https://storage.googleapis.com/engendra-company-specializations}"
+DEFAULT_ENGENDRA_COMPANY_REGISTRY_TOKEN="${ENGENDRA_INSTALL_COMPANY_REGISTRY_TOKEN:-}"
 
 # ── Product definitions ──────────────────────────────────────────────────────
-# Format: REPO|CLONE_DIR|POST_CLONE_SCRIPT|GOLDEN_CDN_URL|ASSET_CDN_URL|COMPANY_REGISTRY_CDN_URL|COMPANY_REGISTRY_UPLOAD_URL
+# Format: REPO|CLONE_DIR|POST_CLONE_SCRIPT|GOLDEN_CDN_URL|ASSET_CDN_URL|COMPANY_REGISTRY_API_BASE
 declare -A PRODUCTS
-PRODUCTS[engendra]="engendra-labs/engendra|engendra|manager/scripts/wizard.sh|${DEFAULT_ENGENDRA_GOLDEN_CDN_URL}|${DEFAULT_ENGENDRA_ASSET_CDN_URL}|${DEFAULT_ENGENDRA_COMPANY_REGISTRY_CDN_URL}|${DEFAULT_ENGENDRA_COMPANY_REGISTRY_UPLOAD_URL}"
+PRODUCTS[engendra]="engendra-labs/engendra|engendra|manager/scripts/wizard.sh|${DEFAULT_ENGENDRA_GOLDEN_CDN_URL}|${DEFAULT_ENGENDRA_ASSET_CDN_URL}|${DEFAULT_ENGENDRA_COMPANY_REGISTRY_API_BASE}"
 PRODUCTS[assistant]="engendra-labs/engendra-assistant|engendra-assistant|scripts/setup.sh||||"
 
 # Install order when installing all products
@@ -149,19 +149,19 @@ PY
 seed_engendra_manager_config() {
     local golden_cdn_url="$1"
     local asset_cdn_url="$2"
-    local company_registry_cdn_url="$3"
-    local company_registry_upload_url="$4"
-    local resolved_ref="$5"
+    local company_registry_api_base="$3"
+    local resolved_ref="$4"
     local config_file="${HOME}/.openclaw/manager-config.json"
+    local env_file="${HOME}/.openclaw/.env"
 
-    if [[ -z "${golden_cdn_url}" || -z "${asset_cdn_url}" || -z "${company_registry_cdn_url}" || -z "${company_registry_upload_url}" || -z "${resolved_ref}" ]]; then
+    if [[ -z "${golden_cdn_url}" || -z "${asset_cdn_url}" || -z "${company_registry_api_base}" || -z "${resolved_ref}" ]]; then
         echo "Engendra installer defaults are incomplete; cannot seed manager-config.json." >&2
         exit 1
     fi
 
     step "Seeding manager runtime distribution config..."
     mkdir -p "$(dirname "${config_file}")"
-    python3 - "${config_file}" "${golden_cdn_url}" "${asset_cdn_url}" "${company_registry_cdn_url}" "${company_registry_upload_url}" "${resolved_ref}" <<'PY'
+    python3 - "${config_file}" "${golden_cdn_url}" "${asset_cdn_url}" "${company_registry_api_base}" "${resolved_ref}" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -169,9 +169,8 @@ from pathlib import Path
 config_path = Path(sys.argv[1]).expanduser()
 golden_cdn_url = sys.argv[2].rstrip("/")
 asset_cdn_url = sys.argv[3].rstrip("/")
-company_registry_cdn_url = sys.argv[4].rstrip("/")
-company_registry_upload_url = sys.argv[5].rstrip("/")
-asset_version = sys.argv[6].strip()
+company_registry_api_base = sys.argv[4].rstrip("/")
+asset_version = sys.argv[5].strip()
 
 current = {}
 if config_path.is_file():
@@ -186,14 +185,38 @@ current.update(
     {
         "golden_cdn_url": golden_cdn_url,
         "asset_cdn_url": asset_cdn_url,
-        "company_registry_cdn_url": company_registry_cdn_url,
-        "company_registry_upload_url": company_registry_upload_url,
+        "company_registry_api_base": company_registry_api_base,
         "asset_version": asset_version,
         "asset_version_pin_mode": "auto",
     }
 )
 config_path.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
+    if [[ -n "${DEFAULT_ENGENDRA_COMPANY_REGISTRY_TOKEN}" ]]; then
+        mkdir -p "$(dirname "${env_file}")"
+        python3 - "${env_file}" "${DEFAULT_ENGENDRA_COMPANY_REGISTRY_TOKEN}" <<'PY'
+import shlex
+import sys
+from pathlib import Path
+
+env_path = Path(sys.argv[1]).expanduser()
+token = sys.argv[2]
+values = {}
+if env_path.is_file():
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        values[key.strip()] = value.strip().strip('\'"')
+values["ENGENDRA_COMPANY_REGISTRY_TOKEN"] = token
+lines = ["# Engendra API credentials — do not share or commit this file."]
+for key in sorted(values):
+    lines.append(f"{key}={shlex.quote(values[key])}")
+env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
+        chmod 600 "${env_file}"
+    fi
     ok "Pinned runtime assets to ${resolved_ref}"
 }
 
@@ -223,9 +246,11 @@ Credentials can be set via environment variables:
   ENGENDRA_INSTALL_ASSET_CDN_URL
                           Override the default runtime-assets CDN for Engendra installs
   ENGENDRA_INSTALL_COMPANY_REGISTRY_CDN_URL
-                          Override the default company-registry read CDN for Engendra installs
-  ENGENDRA_INSTALL_COMPANY_REGISTRY_UPLOAD_URL
-                          Override the default company-registry upload root for Engendra installs
+                          Deprecated compatibility override for legacy company-registry reads
+  ENGENDRA_INSTALL_COMPANY_REGISTRY_API_BASE
+                          Override the default company-registry API base for Engendra installs
+  ENGENDRA_INSTALL_COMPANY_REGISTRY_TOKEN
+                          Persist a company-registry API bearer token into ~/.openclaw/.env
   ENGENDRA_VERBOSE=1      Same as --verbose
 
 All other credentials (API keys) are entered during the setup wizard.
@@ -301,11 +326,10 @@ install_product() {
     local post_script=""
     local golden_cdn_url=""
     local asset_cdn_url=""
-    local company_registry_cdn_url=""
-    local company_registry_upload_url=""
+    local company_registry_api_base=""
     local setup_args=()
 
-    read -r repo clone_dir post_script golden_cdn_url asset_cdn_url company_registry_cdn_url company_registry_upload_url <<< "${PRODUCTS[$name]}"
+    read -r repo clone_dir post_script golden_cdn_url asset_cdn_url company_registry_api_base <<< "${PRODUCTS[$name]}"
     local full_clone_dir="${HOME}/${clone_dir}"
 
     echo ""
@@ -340,8 +364,7 @@ install_product() {
         seed_engendra_manager_config \
             "${golden_cdn_url}" \
             "${asset_cdn_url}" \
-            "${company_registry_cdn_url}" \
-            "${company_registry_upload_url}" \
+            "${company_registry_api_base}" \
             "${resolved_ref}"
         prepare_engendra_cli_install_helper "${full_clone_dir}"
         if verbose_enabled; then
