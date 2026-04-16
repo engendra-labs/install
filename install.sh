@@ -282,7 +282,9 @@ echo -e "  ${BOLD}${BLUE}Engendra${R} ${DIM}Installer${R}"
 echo -e "  ${DIM}──────────────────${R}"
 echo ""
 
-# ── Step 1: Install GitHub CLI ─────────────────────────────────────────────────
+# ── Step 1: Install prerequisites ─────────────────────────────────────────────
+APT_UPDATED=false
+
 if ! command -v gh &>/dev/null; then
     step "Installing GitHub CLI..."
     if verbose_enabled; then
@@ -292,9 +294,27 @@ if ! command -v gh &>/dev/null; then
         sudo apt-get update -qq >/dev/null 2>&1
         sudo apt-get install -y gh -qq >/dev/null 2>&1
     fi
+    APT_UPDATED=true
     ok "GitHub CLI installed"
 else
     ok "GitHub CLI ready"
+fi
+
+if ! command -v unzip &>/dev/null; then
+    step "Installing unzip..."
+    if [ "$APT_UPDATED" = false ]; then
+        if verbose_enabled; then
+            sudo apt-get update
+        else
+            sudo apt-get update -qq >/dev/null 2>&1
+        fi
+    fi
+    if verbose_enabled; then
+        sudo apt-get install -y unzip
+    else
+        sudo apt-get install -y unzip -qq >/dev/null 2>&1
+    fi
+    ok "unzip installed"
 fi
 
 # ── Step 2: Authenticate with GitHub ──────────────────────────────────────────
